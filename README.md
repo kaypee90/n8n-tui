@@ -1,6 +1,6 @@
 # n8n-tui
 
-**A fast, keyboard-driven terminal app for [n8n](https://n8n.io).**
+**A fast and intuitive terminal app for [n8n](https://n8n.io).**
 
 https://github.com/user-attachments/assets/b8c18eae-3540-459d-b6c5-7e327f91b506
 
