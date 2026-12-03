@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -27,7 +28,12 @@ type (
 	logPollMsg struct {
 		execs   []models.Execution
 		details map[string]*models.Execution
-		err     error
+		gone    []string
+		// attempted lists the executions whose details were requested on
+		// poll seq; the update loop records them in lastAttempt.
+		attempted []string
+		seq       int
+		err       error
 	}
 )
 
@@ -51,17 +57,23 @@ type logsScreen struct {
 
 	seen     map[string]models.ExecutionStatus
 	nodeSeen map[string]map[string]bool
+	// lastAttempt is the fair detail-fetch scheduler: it records the poll
+	// sequence number of the last detail request per execution. Only mutated
+	// from the update loop; poll passes a snapshot to its command goroutine.
+	lastAttempt map[string]int
+	pollSeq     int
 
 	width, height int
 }
 
 func newLogs(s *Session) *logsScreen {
 	return &logsScreen{
-		s:        s,
-		view:     viewport.New(0, 0),
-		follow:   true,
-		seen:     map[string]models.ExecutionStatus{},
-		nodeSeen: map[string]map[string]bool{},
+		s:           s,
+		view:        viewport.New(0, 0),
+		follow:      true,
+		seen:        map[string]models.ExecutionStatus{},
+		nodeSeen:    map[string]map[string]bool{},
+		lastAttempt: map[string]int{},
 	}
 }
 
@@ -122,6 +134,7 @@ func (l *logsScreen) poll() tea.Cmd {
 		return nil
 	}
 	l.polling = true
+	l.pollSeq++
 	// Snapshot state for the command goroutine.
 	known := make(map[string]bool, len(l.seen))
 	var track []string
@@ -131,7 +144,12 @@ func (l *logsScreen) poll() tea.Cmd {
 			track = append(track, id)
 		}
 	}
+	attempted := make(map[string]int, len(l.lastAttempt))
+	for id, n := range l.lastAttempt {
+		attempted[id] = n
+	}
 	first := !l.baseline
+	seq := l.pollSeq
 	return l.s.do(func(ctx context.Context, c Client) tea.Msg {
 		page, err := c.ListExecutions(ctx, api.ExecutionFilter{Limit: logPollLimit})
 		if err != nil {
@@ -149,12 +167,22 @@ func (l *logsScreen) poll() tea.Cmd {
 				want[ex.ID] = true
 			}
 		}
-		return logPollMsg{execs: page.Data, details: fetchDetails(ctx, c, want, page.Data)}
+		details, gone, selected := fetchDetails(ctx, c, want, page.Data, attempted)
+		return logPollMsg{execs: page.Data, details: details, gone: gone, attempted: selected, seq: seq}
 	})
 }
 
-func fetchDetails(ctx context.Context, c Client, want map[string]bool, order []models.Execution) map[string]*models.Execution {
-	// Prefer the newest executions when over budget.
+// fetchDetails picks up to maxDetailFetches executions fairly: the longer an
+// execution has waited since its last detail request, the sooner it is
+// served. Every tracked execution is fetched within
+// ceil(tracked/maxDetailFetches) polls, even while newer executions keep
+// arriving. Executions whose detail endpoint returns 404 are reported in
+// gone so the update loop can forget them; transient failures keep their
+// tracked state. It returns the selected IDs so the update loop can record
+// the attempts; attempted is a read-only snapshot.
+func fetchDetails(ctx context.Context, c Client, want map[string]bool, order []models.Execution, attempted map[string]int) (map[string]*models.Execution, []string, []string) {
+	// Candidates in a deterministic order: the list page first (newest),
+	// then tracked executions that fell off the page, sorted by ID.
 	var ids []string
 	for _, ex := range order {
 		if want[ex.ID] {
@@ -162,22 +190,40 @@ func fetchDetails(ctx context.Context, c Client, want map[string]bool, order []m
 			delete(want, ex.ID)
 		}
 	}
-	for id := range want { // tracked executions that fell off the page
-		ids = append(ids, id)
+	var off []string
+	for id := range want {
+		off = append(off, id)
 	}
-	if len(ids) > maxDetailFetches {
-		ids = ids[:maxDetailFetches]
+	sort.Strings(off)
+	ids = append(ids, off...)
+
+	// Fair scheduling: least recently attempted first; ties keep the
+	// deterministic candidate order. The caller records an attempt for every
+	// selected ID, including ones that fail, so a failing subset cannot
+	// monopolize the request budget.
+	selected := ids
+	if len(selected) > maxDetailFetches {
+		sort.SliceStable(selected, func(i, j int) bool {
+			return attempted[selected[i]] < attempted[selected[j]]
+		})
+		selected = selected[:maxDetailFetches]
 	}
 
-	out := make(map[string]*models.Execution, len(ids))
+	out := make(map[string]*models.Execution, len(selected))
+	goneSet := map[string]bool{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	for _, id := range ids {
+	for _, id := range selected {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			ex, err := c.GetExecution(ctx, id, true)
 			if err != nil {
+				if api.IsNotFound(err) {
+					mu.Lock()
+					goneSet[id] = true
+					mu.Unlock()
+				}
 				return
 			}
 			mu.Lock()
@@ -186,7 +232,12 @@ func fetchDetails(ctx context.Context, c Client, want map[string]bool, order []m
 		}()
 	}
 	wg.Wait()
-	return out
+	var gone []string
+	for id := range goneSet {
+		gone = append(gone, id)
+	}
+	sort.Strings(gone)
+	return out, gone, selected
 }
 
 func (l *logsScreen) Update(msg tea.Msg) tea.Cmd {
@@ -212,7 +263,12 @@ func (l *logsScreen) Update(msg tea.Msg) tea.Cmd {
 			l.lastErr = ""
 			l.appendLine(l.stamp(l.s.Now()) + styleSuccess.Render("✔ connection restored"))
 		}
-		l.ingest(msg.execs, msg.details)
+		// Record attempts before ingest, so executions it forgets (404s,
+		// finished and off the page) are dropped from lastAttempt too.
+		for _, id := range msg.attempted {
+			l.lastAttempt[id] = msg.seq
+		}
+		l.ingest(msg.execs, msg.details, msg.gone)
 		l.render()
 		return next
 
@@ -245,7 +301,10 @@ func (l *logsScreen) Update(msg tea.Msg) tea.Cmd {
 }
 
 // ingest diffs a poll result against what has been seen and emits events.
-func (l *logsScreen) ingest(execs []models.Execution, details map[string]*models.Execution) {
+// gone holds executions whose detail fetch returned 404: they were deleted
+// or pruned and are forgotten. Executions that failed for any other reason
+// keep their tracked state and are retried on a later poll.
+func (l *logsScreen) ingest(execs []models.Execution, details map[string]*models.Execution, gone []string) {
 	current := make(map[string]bool, len(execs))
 	for i := len(execs) - 1; i >= 0; i-- { // oldest first
 		ex := execs[i]
@@ -296,11 +355,18 @@ func (l *logsScreen) ingest(execs []models.Execution, details map[string]*models
 		l.seen[id] = d.EffectiveStatus()
 		current[id] = !d.EffectiveStatus().IsTerminal()
 	}
+	// Forget executions confirmed gone (404): deleted or pruned from n8n.
+	for _, id := range gone {
+		delete(l.seen, id)
+		delete(l.nodeSeen, id)
+		delete(l.lastAttempt, id)
+	}
 	// Forget executions that are no longer listed and are finished.
 	for id, st := range l.seen {
 		if !current[id] && st.IsTerminal() {
 			delete(l.seen, id)
 			delete(l.nodeSeen, id)
+			delete(l.lastAttempt, id)
 		}
 	}
 	l.baseline = true
