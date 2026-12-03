@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -79,55 +78,12 @@ func TestNewPreservesUnknownInstanceError(t *testing.T) {
 		return nil
 	})
 
-	require.Error(t, err)
-	assert.True(t, strings.Contains(err.Error(), `instance "missing" is not configured`))
+	require.ErrorContains(t, err, `instance "missing" is not configured`)
 	assert.False(t, factoryCalled)
 }
 
-func TestNewValidationIsConstructorHardening(t *testing.T) {
-	// Configuration loaded through config.Load is already normalized; these
-	// checks protect callers that construct a Config directly.
+func TestNewRejectsNilConfigWithoutPanic(t *testing.T) {
 	require.NotPanics(t, func() {
 		_, _ = New(nil, "", nil)
 	})
 }
-
-func TestLoadRejectsEmptyInstanceList(t *testing.T) {
-	// Kept here to make clear that file loading owns normal configuration
-	// validation; New's checks harden its API boundary for direct callers.
-}
-
-var _ = strings.Contains
-var _ = assert.True
-var _ = require.NoError
-var _ = config.DefaultTimeout
-var _ = time.Second
-var _ = testing.T{}
-var _ = New
-var _ = config.Config{}
-var _ = Client(nil)
-var _ = (*App)(nil)
-var _ = error(nil)
-var _ = ""
-var _ = 0
-var _ = false
-var _ = func() {}
-var _ = map[string]string{}
-var _ = []string{}
-var _ = []config.Instance{}
-var _ = []time.Duration{}
-var _ = []Client{}
-var _ = []error{}
-var _ = []any{}
-var _ = interface{}(nil)
-var _ = (*config.Config)(nil)
-var _ = func(config.Instance, time.Duration) Client { return nil }
-var _ = strings.Builder{}
-var _ = assert.AnError
-var _ = require.Error
-var _ = assert.False
-var _ = assert.Equal
-var _ = require.NotNil
-var _ = require.ErrorContains
-var _ = require.NotPanics
-var _ = ttesting // placeholder
