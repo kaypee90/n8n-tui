@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kaypee90/n8n-tui/internal/api"
+	"github.com/kaypee90/n8n-tui/internal/config"
 	"github.com/kaypee90/n8n-tui/internal/models"
 )
 
@@ -26,6 +27,15 @@ type pollFake struct {
 	gotCount map[string]int
 }
 
+func newPollFake() *pollFake {
+	return &pollFake{
+		details:  map[string]*models.Execution{},
+		missing:  map[string]bool{},
+		fail:     map[string]bool{},
+		gotCount: map[string]int{},
+	}
+}
+
 func (f *pollFake) ListExecutions(context.Context, api.ExecutionFilter) (models.Page[models.Execution], error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -36,9 +46,6 @@ func (f *pollFake) GetExecution(_ context.Context, id string, _ bool) (*models.E
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.got = append(f.got, id)
-	if f.gotCount == nil {
-		f.gotCount = map[string]int{}
-	}
 	f.gotCount[id]++
 	if f.missing[id] {
 		return nil, &api.Error{StatusCode: 404}
@@ -58,10 +65,8 @@ func (f *pollFake) GetExecution(_ context.Context, id string, _ bool) (*models.E
 	return nil, &api.Error{StatusCode: 404}
 }
 
-func newPollFake() *pollFake {
-	return &pollFake{details: map[string]*models.Execution{}, missing: map[string]bool{}, fail: map[string]bool{}}
-}
-
+// requestsPerPoll groups the recorded detail requests by poll (each poll
+// issues at most maxDetailFetches requests, all before the next poll).
 func (f *pollFake) requestsPerPoll() [][]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -80,8 +85,17 @@ func (f *pollFake) requestsPerPoll() [][]string {
 	return out
 }
 
+func newPollScreen(f *pollFake) *logsScreen {
+	l := newLogs(&Session{
+		Config: &config.Config{Timeout: 5 * time.Second},
+		Client: f,
+	})
+	l.baseline = true
+	return l
+}
+
 // pollOnce runs one poll command to completion and feeds the result back.
-func pollOnce(t *testing.T, l *logsScreen, f *pollFake) {
+func pollOnce(t *testing.T, l *logsScreen) {
 	t.Helper()
 	cmd := l.poll()
 	require.NotNil(t, cmd, "a poll must be scheduled")
@@ -93,16 +107,6 @@ func pollOnce(t *testing.T, l *logsScreen, f *pollFake) {
 	require.NoError(t, pm.err)
 	l.Update(pm)
 }
-
-func newPollScreen(f *pollFake) *logsScreen {
-	l := newLogs(&Session{})
-	l.s.Client = f
-	l.s.Config = pollConfig()
-	l.baseline = true
-	return l
-}
-
-func pollConfig() *configStub { return nil }
 
 // TestLogSchedulerServesStarvedExecution is the reproduction from issue #6:
 // a tracked execution whose detail endpoint returns 404 must be fetched and
@@ -122,15 +126,15 @@ func TestLogSchedulerServesStarvedExecution(t *testing.T) {
 
 	// 9 tracked executions, 8 slots per poll: gone is served on poll 2 and
 	// forgotten right after its 404.
-	pollOnce(t, l, f)
+	pollOnce(t, l)
 	assert.Contains(t, l.seen, "gone", "still tracked before its first detail fetch")
 
-	pollOnce(t, l, f)
+	pollOnce(t, l)
 	assert.NotContains(t, l.seen, "gone", "forgotten after its 404")
 	assert.NotContains(t, l.nodeSeen, "gone")
 	assert.Equal(t, 1, f.gotCount["gone"], "fetched exactly once")
 
-	pollOnce(t, l, f)
+	pollOnce(t, l)
 	assert.Equal(t, 1, f.gotCount["gone"], "never requested again after cleanup")
 }
 
@@ -150,7 +154,7 @@ func TestLogSchedulerCoversAllTracked(t *testing.T) {
 
 	polls := (tracked + maxDetailFetches - 1) / maxDetailFetches
 	for i := 0; i < polls; i++ {
-		pollOnce(t, l, f)
+		pollOnce(t, l)
 	}
 	for i := 0; i < tracked; i++ {
 		id := fmt.Sprintf("t-%02d", i)
@@ -176,10 +180,10 @@ func TestLogSchedulerIngestsTerminalStatus(t *testing.T) {
 	f.details["old"] = &models.Execution{ID: "old", Status: models.StatusSuccess, Data: &models.ExecutionData{}}
 	f.mu.Unlock()
 
-	pollOnce(t, l, f)
+	pollOnce(t, l)
 	assert.Equal(t, models.StatusRunning, l.seen["old"], "not yet served while newer executions fill the budget")
 
-	pollOnce(t, l, f)
+	pollOnce(t, l)
 	assert.NotContains(t, l.seen, "old", "terminal status ingested and the execution forgotten")
 	assert.Contains(t, strings.Join(l.lines, "\n"), "success")
 }
@@ -200,8 +204,8 @@ func TestLogSchedulerKeepsStateOnTransientFailure(t *testing.T) {
 	f.execs = append(f.execs, models.Execution{ID: "quiet", Status: models.StatusRunning})
 	f.mu.Unlock()
 
-	pollOnce(t, l, f)
-	pollOnce(t, l, f)
+	pollOnce(t, l)
+	pollOnce(t, l)
 
 	assert.Equal(t, models.StatusRunning, l.seen["quiet"], "transient failures must not forget executions")
 	assert.Equal(t, 1, f.gotCount["quiet"], "the failing subset cannot monopolize the budget")
