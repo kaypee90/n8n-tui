@@ -33,7 +33,7 @@ func TestNewRejectsInvalidConfigBeforeBuildingClient(t *testing.T) {
 			factoryCalled := false
 			_, err := New(tt.cfg, "", func(config.Instance, time.Duration) Client {
 				factoryCalled = true
-				return nil
+				return &fakeClient{}
 			})
 
 			require.EqualError(t, err, tt.want)
@@ -63,7 +63,7 @@ func TestNewPreservesConfiguredInstanceSelection(t *testing.T) {
 			calls := 0
 			app, err := New(cfg, tt.instance, func(config.Instance, time.Duration) Client {
 				calls++
-				return nil
+				return &fakeClient{}
 			})
 
 			require.NoError(t, err)
@@ -81,14 +81,14 @@ func TestNewUnknownInstanceDoesNotBuildClient(t *testing.T) {
 
 	_, err := New(cfg, "missing", func(config.Instance, time.Duration) Client {
 		factoryCalled = true
-		return nil
+		return &fakeClient{}
 	})
 
 	require.EqualError(t, err, `instance "missing" is not configured`)
 	require.False(t, factoryCalled, "unknown instance must be rejected before client construction")
 }
 
-func TestNewRejectsEmptyConfigLoadedThroughConfigLoad(t *testing.T) {
+func TestConfigLoadRejectsEmptyInstanceList(t *testing.T) {
 	path := t.TempDir() + "/config.yaml"
 	require.NoError(t, os.WriteFile(path, []byte("instances: []\n"), 0o600))
 
