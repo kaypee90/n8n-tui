@@ -40,7 +40,6 @@ type workflowSelector interface {
 }
 
 type keyHelp struct{ key, desc string }
-
 type screenID int
 
 const (
@@ -124,6 +123,12 @@ type App struct {
 // New creates the application connected to the named instance ("" for the
 // configured default).
 func New(cfg *config.Config, instance string, factory ClientFactory) (*App, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("configuration is required")
+	}
+	if len(cfg.Instances) == 0 {
+		return nil, fmt.Errorf("at least one instance is required")
+	}
 	if factory == nil {
 		factory = DefaultClientFactory
 	}
