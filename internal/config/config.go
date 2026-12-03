@@ -99,7 +99,8 @@ func (c *Config) Instance(name string) (Instance, bool) {
 	return Instance{}, false
 }
 
-// Default returns the default instance (or the first one).
+// Default returns the default instance (or the first one). It requires a
+// validated configuration with at least one instance.
 func (c *Config) Default() Instance {
 	if in, ok := c.Instance(c.DefaultInstance); ok {
 		return in
@@ -200,7 +201,7 @@ func configType(path string) string {
 // hasLiteralSecret reports whether a value is a secret written directly in
 // the file rather than referenced through an environment variable.
 func hasLiteralSecret(s string) bool {
-	return s != "" && !strings.Contains(s, "$")
+	return s != "" && !strings.Contains(s, "$ ")
 }
 
 func fromEnv() (*Config, error) {
