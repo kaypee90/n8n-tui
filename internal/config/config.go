@@ -99,7 +99,8 @@ func (c *Config) Instance(name string) (Instance, bool) {
 	return Instance{}, false
 }
 
-// Default returns the default instance (or the first one).
+// Default returns the default instance (or the first one). It requires a
+// validated configuration with at least one instance.
 func (c *Config) Default() Instance {
 	if in, ok := c.Instance(c.DefaultInstance); ok {
 		return in
