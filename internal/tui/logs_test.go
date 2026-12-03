@@ -16,8 +16,11 @@ import (
 	"github.com/kaypee90/n8n-tui/internal/models"
 )
 
-// pollFake is a scriptable client for log polling tests.
+// pollFake is a scriptable client for log polling tests. It embeds
+// fakeClient for the Client methods log polling does not use.
 type pollFake struct {
+	fakeClient
+
 	mu       sync.Mutex
 	execs    []models.Execution
 	details  map[string]*models.Execution
@@ -204,12 +207,23 @@ func TestLogSchedulerKeepsStateOnTransientFailure(t *testing.T) {
 	f.execs = append(f.execs, models.Execution{ID: "quiet", Status: models.StatusRunning})
 	f.mu.Unlock()
 
+	// 9 tracked executions, 8 slots per poll: the flaky ones fill poll 1,
+	// quiet must be served on poll 2.
 	pollOnce(t, l)
 	pollOnce(t, l)
 
 	assert.Equal(t, models.StatusRunning, l.seen["quiet"], "transient failures must not forget executions")
 	assert.Equal(t, 1, f.gotCount["quiet"], "the failing subset cannot monopolize the budget")
 	for i := 0; i < maxDetailFetches; i++ {
-		assert.Equal(t, 1, f.gotCount[fmt.Sprintf("flaky-%d", i)], "failed executions are retried on later polls")
+		id := fmt.Sprintf("flaky-%d", i)
+		assert.Equal(t, models.StatusRunning, l.seen[id], "%s stays tracked after transient failures", id)
+		assert.GreaterOrEqual(t, f.gotCount[id], 1, "%s was requested", id)
+	}
+
+	// Failed executions are retried on later polls.
+	pollOnce(t, l)
+	for i := 0; i < maxDetailFetches; i++ {
+		id := fmt.Sprintf("flaky-%d", i)
+		assert.GreaterOrEqual(t, f.gotCount[id], 2, "%s is retried", id)
 	}
 }

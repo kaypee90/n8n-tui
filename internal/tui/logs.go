@@ -29,7 +29,11 @@ type (
 		execs   []models.Execution
 		details map[string]*models.Execution
 		gone    []string
-		err     error
+		// attempted lists the executions whose details were requested on
+		// poll seq; the update loop records them in lastAttempt.
+		attempted []string
+		seq       int
+		err       error
 	}
 )
 
@@ -163,8 +167,8 @@ func (l *logsScreen) poll() tea.Cmd {
 				want[ex.ID] = true
 			}
 		}
-		details, gone := fetchDetails(ctx, c, want, page.Data, attempted, seq)
-		return logPollMsg{execs: page.Data, details: details, gone: gone}
+		details, gone, selected := fetchDetails(ctx, c, want, page.Data, attempted)
+		return logPollMsg{execs: page.Data, details: details, gone: gone, attempted: selected, seq: seq}
 	})
 }
 
@@ -174,8 +178,9 @@ func (l *logsScreen) poll() tea.Cmd {
 // ceil(tracked/maxDetailFetches) polls, even while newer executions keep
 // arriving. Executions whose detail endpoint returns 404 are reported in
 // gone so the update loop can forget them; transient failures keep their
-// tracked state.
-func fetchDetails(ctx context.Context, c Client, want map[string]bool, order []models.Execution, attempted map[string]int, seq int) (map[string]*models.Execution, []string) {
+// tracked state. It returns the selected IDs so the update loop can record
+// the attempts; attempted is a read-only snapshot.
+func fetchDetails(ctx context.Context, c Client, want map[string]bool, order []models.Execution, attempted map[string]int) (map[string]*models.Execution, []string, []string) {
 	// Candidates in a deterministic order: the list page first (newest),
 	// then tracked executions that fell off the page, sorted by ID.
 	var ids []string
@@ -193,24 +198,15 @@ func fetchDetails(ctx context.Context, c Client, want map[string]bool, order []m
 	ids = append(ids, off...)
 
 	// Fair scheduling: least recently attempted first; ties keep the
-	// deterministic candidate order. Attempts are recorded for every
+	// deterministic candidate order. The caller records an attempt for every
 	// selected ID, including ones that fail, so a failing subset cannot
 	// monopolize the request budget.
 	selected := ids
 	if len(selected) > maxDetailFetches {
-		last := map[string]int{}
-		for id, n := range attempted {
-			if n > 0 {
-				last[id] = n
-			}
-		}
 		sort.SliceStable(selected, func(i, j int) bool {
-			return last[selected[i]] < last[selected[j]]
+			return attempted[selected[i]] < attempted[selected[j]]
 		})
 		selected = selected[:maxDetailFetches]
-	}
-	for _, id := range selected {
-		attempted[id] = seq
 	}
 
 	out := make(map[string]*models.Execution, len(selected))
@@ -241,7 +237,7 @@ func fetchDetails(ctx context.Context, c Client, want map[string]bool, order []m
 		gone = append(gone, id)
 	}
 	sort.Strings(gone)
-	return out, gone
+	return out, gone, selected
 }
 
 func (l *logsScreen) Update(msg tea.Msg) tea.Cmd {
@@ -266,6 +262,11 @@ func (l *logsScreen) Update(msg tea.Msg) tea.Cmd {
 		if l.lastErr != "" {
 			l.lastErr = ""
 			l.appendLine(l.stamp(l.s.Now()) + styleSuccess.Render("✔ connection restored"))
+		}
+		// Record attempts before ingest, so executions it forgets (404s,
+		// finished and off the page) are dropped from lastAttempt too.
+		for _, id := range msg.attempted {
+			l.lastAttempt[id] = msg.seq
 		}
 		l.ingest(msg.execs, msg.details, msg.gone)
 		l.render()
