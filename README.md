@@ -442,7 +442,10 @@ When something fails, the footer says what went wrong in plain language. Press *
 | `t` says the workflow *has no Webhook trigger node* | n8n's API can only start workflows through a webhook | Add a **Webhook** trigger node to the workflow in n8n |
 | `t` says the workflow *is inactive* | Production webhooks only answer for active workflows | Press `space` to activate it, or use the Webhook view in **test** mode |
 | Webhook view returns **404** | The webhook isn't registered right now | **production:** activate the workflow. **test:** click *Listen for test event* in the n8n editor first |
-| *Retry is not supported by this n8n version* | Retrying through the API needs n8n 1.83 or newer | Upgrade n8n, or retry from the n8n editor |
+| Retry says *the execution was not found, or retry is not available* | The execution was deleted or its workflow isn't visible to your API key, or the instance predates the retry endpoint (n8n 1.112) | Press `r` to refresh. If the execution still exists, retry it from the n8n editor or upgrade n8n |
+| Retry says *the API key is not allowed to retry executions* | The key lacks the `execution:retry` scope | Use a key with that scope, or one from an owner or admin account |
+| Retry says *n8n can't retry this execution in its current state* | n8n doesn't retry queued or aborted executions | Press `r` to refresh and check the execution's status |
+| Retry says *this n8n instance does not accept retry requests* | n8n, or a proxy in front of it, refused the request; retrying through the API needs n8n 1.112 or newer | Retry from the n8n editor, upgrade n8n, or check your proxy's rules |
 | Credentials/Variables *aren't available* | Your n8n version or licence doesn't offer them | Nothing to fix. The rest of the app works normally |
 | Keys type text instead of doing things | You're editing a text field (marked `✎`) | Press `esc` to stop editing |
 | *Terminal too small* | The window is smaller than 40×12 | Make the window bigger. Only `q` and `ctrl+c` work until you do |
@@ -455,7 +458,7 @@ n8n-tui only uses n8n's **public REST API** (`/api/v1`, authenticated with the `
 
 - **Running workflows.** The public API has no "run this workflow" endpoint, so `t` calls the workflow's **Webhook** trigger node instead. Workflows with other triggers (schedule, manual, app events) can't be started from n8n-tui. Production webhooks need the workflow to be active. Test webhooks need *Listen for test event* running in the editor.
 - **Live logs.** n8n doesn't push execution events to API clients, so the Logs view checks for changes every `refresh_interval`. An execution that starts and finishes between two checks shows up all at once.
-- **Version and licence differences.** Execution retry needs n8n ≥ 1.83. Credential listing and variables depend on your version and licence. When something isn't available, n8n-tui says so and carries on.
+- **Version and licence differences.** Execution retry through the public API needs n8n 1.112 or newer. Credential listing and variables depend on your version and licence. When something isn't available, n8n-tui says so and carries on.
 - **Read-only credentials.** n8n never returns credential secrets through the API, so neither does n8n-tui.
 - **Editing workflows.** n8n-tui doesn't edit workflow definitions. Use the n8n editor for that; the inspector shows a link to each execution there.
 

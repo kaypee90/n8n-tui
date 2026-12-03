@@ -86,6 +86,42 @@ func explainStatus(e *Error) Problem {
 	return Problem{Summary: e.Error()}
 }
 
+// retryMinVersion is the first n8n release whose public API offers
+// POST /executions/{id}/retry (n8n-io/n8n#19132, released in n8n 1.112.0).
+const retryMinVersion = "1.112"
+
+// ExplainRetry is Explain for POST /executions/{id}/retry. n8n answers 404
+// both for an execution that is gone or not visible to the API key and, on
+// releases without the endpoint, for the route itself, so a 404 never
+// asserts an old version. The server's message is kept in the summary.
+func ExplainRetry(err error) Problem {
+	var e *Error
+	if !errors.As(err, &e) {
+		return Explain(err)
+	}
+	detail := ""
+	if e.Message != "" {
+		detail = " (" + e.Message + ")"
+	}
+	switch e.StatusCode {
+	case http.StatusForbidden:
+		return Problem{"The API key is not allowed to retry executions" + detail,
+			"Use a key with the execution:retry scope, or a key from an owner/admin account."}
+	case http.StatusNotFound:
+		return Problem{"The execution was not found, or retry is not available" + detail,
+			"The execution may have been deleted, or belong to a workflow this API key can't access. Press r to refresh. " +
+				"If it still exists, this instance may not offer retry through its public API (added in n8n " + retryMinVersion + "); retry it from the n8n editor, or upgrade n8n."}
+	case http.StatusMethodNotAllowed:
+		return Problem{"This n8n instance does not accept retry requests" + detail,
+			"n8n, or a proxy in front of it, refused the request. Retrying through the public API needs n8n " + retryMinVersion +
+				" or newer; retry it from the n8n editor, or upgrade n8n."}
+	case http.StatusConflict:
+		return Problem{"n8n can't retry this execution in its current state" + detail,
+			"Queued and aborted executions can't be retried. Press r to refresh and check its status."}
+	}
+	return explainStatus(e)
+}
+
 // isAPIRoot reports whether a 404 on path means the API itself is missing
 // rather than a single resource (only list endpoints are used to probe).
 func isAPIRoot(path string) bool {

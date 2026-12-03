@@ -38,6 +38,47 @@ func TestExplainStatusCodes(t *testing.T) {
 	assert.Equal(t, Problem{}, Explain(nil))
 }
 
+func TestExplainRetry(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      error
+		summary  string
+		hintPart string
+	}{
+		{"forbidden",
+			&Error{StatusCode: 403, Path: "/executions/5/retry", Message: "Forbidden"},
+			"not allowed to retry executions (Forbidden)", "execution:retry"},
+		{"missing execution",
+			&Error{StatusCode: 404, Path: "/executions/deleted/retry", Message: "Execution not found"},
+			"not found, or retry is not available (Execution not found)", "may have been deleted"},
+		{"endpoint unavailable",
+			&Error{StatusCode: 404, Path: "/executions/5/retry"},
+			"not found, or retry is not available", "added in n8n 1.112"},
+		{"method not allowed",
+			&Error{StatusCode: 405, Path: "/executions/5/retry", Message: "Method Not Allowed"},
+			"does not accept retry requests (Method Not Allowed)", "1.112 or newer"},
+		{"conflict",
+			&Error{StatusCode: 409, Path: "/executions/5/retry", Message: "The execution is queued"},
+			"current state (The execution is queued)", "Queued and aborted"},
+		{"server error falls back to Explain",
+			&Error{StatusCode: 500, Path: "/executions/5/retry", Message: "boom"},
+			"server error (500) (boom)", "server logs"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := ExplainRetry(c.err)
+			assert.Contains(t, p.Summary, c.summary)
+			assert.Contains(t, p.Hint, c.hintPart)
+			if e := c.err.(*Error); e.StatusCode == 404 {
+				assert.NotContains(t, p.Summary, "version", "a 404 never asserts an old version")
+				assert.Contains(t, p.Hint, "may not", "the version is only a possible cause")
+			}
+		})
+	}
+	assert.Equal(t, Explain(errors.New("weird")), ExplainRetry(errors.New("weird")))
+	assert.Equal(t, Problem{}, ExplainRetry(nil))
+}
+
 func TestExplainRealTransportErrors(t *testing.T) {
 	// A closed port gives "connection refused".
 	srv := httptest.NewServer(http.NotFoundHandler())
