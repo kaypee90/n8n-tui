@@ -35,6 +35,7 @@ type fakeClient struct {
 	hooks      []api.WebhookRequest
 	credErr    error
 	retried    []string
+	retryErr   error
 	deletedExe []string
 }
 
@@ -103,7 +104,11 @@ func (f *fakeClient) DeleteExecution(_ context.Context, id string) error {
 }
 
 func (f *fakeClient) RetryExecution(_ context.Context, id string, _ bool) (*models.Execution, error) {
-	f.record(func() { f.retried = append(f.retried, id) })
+	var err error
+	f.record(func() { f.retried = append(f.retried, id); err = f.retryErr })
+	if err != nil {
+		return nil, err
+	}
 	return &models.Execution{ID: "new-" + id}, nil
 }
 
@@ -381,6 +386,58 @@ func TestExecutionsForSelectedWorkflowAndInspector(t *testing.T) {
 	h.keys("f")
 	q = h.client().execQuery
 	assert.Equal(t, models.StatusSuccess, q[len(q)-1].Status)
+}
+
+// TestRetryErrorsExplained covers issue #9: retry failures are explained per
+// status code, keep the server's message, and a 404 never claims the n8n
+// version is too old.
+func TestRetryErrorsExplained(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    error
+		status string
+		detail string
+	}{
+		{"forbidden", &api.Error{StatusCode: 403, Method: "POST", Path: "/executions/101/retry", Message: "Forbidden"},
+			"not allowed to retry executions (Forbidden)", "execution:retry"},
+		// Both 404s get the same deliberately ambiguous diagnosis: n8n answers
+		// 404 for a gone or inaccessible execution and, before 1.112, for the
+		// route itself. Only the server's message differs.
+		{"missing execution", &api.Error{StatusCode: 404, Method: "POST", Path: "/executions/deleted/retry", Message: "Execution not found"},
+			"not found, or retry is not available (Execution not found)", "may have been deleted"},
+		{"endpoint unavailable", &api.Error{StatusCode: 404, Method: "POST", Path: "/executions/101/retry"},
+			"not found, or retry is not available", "added in n8n 1.112"},
+		{"method not allowed", &api.Error{StatusCode: 405, Method: "POST", Path: "/executions/101/retry", Message: "Method Not Allowed"},
+			"does not accept retry requests (Method Not Allowed)", "1.112 or newer"},
+		{"conflict", &api.Error{StatusCode: 409, Method: "POST", Path: "/executions/101/retry", Message: "The execution is queued"},
+			"current state (The execution is queued)", "Queued and aborted"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.client().retryErr = c.err
+			h.keys("2", "R")
+			require.Equal(t, []string{"101"}, h.client().retried)
+
+			assert.True(t, h.app.statusErr)
+			assert.Contains(t, h.app.status, "Retrying execution #101 failed: ")
+			assert.Contains(t, h.app.status, c.status)
+			assert.NotContains(t, h.app.status, "1.83")
+			assert.NotContains(t, h.app.status, "not supported by this n8n version")
+
+			// The message view ("!") keeps the guidance and the raw response.
+			assert.Contains(t, h.app.lastMessage, c.detail)
+			assert.Contains(t, h.app.lastMessage, c.err.Error())
+		})
+	}
+}
+
+func TestRetrySucceeds(t *testing.T) {
+	h := newHarness(t)
+	h.keys("2", "R")
+	require.Equal(t, []string{"101"}, h.client().retried)
+	assert.False(t, h.app.statusErr)
+	assert.Contains(t, h.app.status, "Retried execution #101 → #new-101")
 }
 
 func TestDeleteExecution(t *testing.T) {

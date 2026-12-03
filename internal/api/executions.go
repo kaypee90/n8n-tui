@@ -68,7 +68,8 @@ func (c *Client) DeleteExecution(ctx context.Context, id string) error {
 	return do(ctx, c.api, http.MethodDelete, "/executions/"+url.PathEscape(id), nil, nil, nil)
 }
 
-// RetryExecution retries a failed execution (n8n >= 1.83).
+// RetryExecution retries a failed execution. The public API offers it from
+// n8n 1.112; use ExplainRetry to describe its errors.
 func (c *Client) RetryExecution(ctx context.Context, id string, loadWorkflow bool) (*models.Execution, error) {
 	var e models.Execution
 	body := map[string]bool{"loadWorkflow": loadWorkflow}

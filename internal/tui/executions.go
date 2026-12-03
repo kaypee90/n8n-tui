@@ -237,10 +237,7 @@ func (e *executionsScreen) Update(msg tea.Msg) tea.Cmd {
 
 	case executionRetriedMsg:
 		if msg.err != nil {
-			if api.IsUnsupported(msg.err) {
-				return statusCmd("Retry is not supported by this n8n version (needs ≥ 1.83)", true)
-			}
-			return errStatus("Retrying execution", msg.err)
+			return problemStatus("Retrying execution #"+msg.id, msg.err, api.ExplainRetry(msg.err))
 		}
 		text := "Retried execution #" + msg.id
 		if msg.exec != nil && msg.exec.ID != "" {

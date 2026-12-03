@@ -170,8 +170,13 @@ func statusCmd(text string, isErr bool) tea.Cmd {
 // errStatus reports a failed action in plain language. The full error and a
 // suggested fix are available with "!".
 func errStatus(action string, err error) tea.Cmd {
-	p := api.Explain(err)
-	msg := statusMsg{text: action + " failed: " + p.Summary, isErr: true, detail: errorDetail(err)}
+	return problemStatus(action, err, api.Explain(err))
+}
+
+// problemStatus is errStatus with an explanation chosen by the caller, for
+// requests whose errors mean something specific (see api.ExplainRetry).
+func problemStatus(action string, err error, p api.Problem) tea.Cmd {
+	msg := statusMsg{text: action + " failed: " + p.Summary, isErr: true, detail: problemDetail(err, p)}
 	return func() tea.Msg { return msg }
 }
 
@@ -184,8 +189,7 @@ func describeError(err error) string {
 	return p.Summary + ". " + p.Hint
 }
 
-func errorDetail(err error) string {
-	p := api.Explain(err)
+func problemDetail(err error, p api.Problem) string {
 	var b strings.Builder
 	if p.Hint != "" {
 		b.WriteString("How to fix it:\n" + p.Hint + "\n\n")
