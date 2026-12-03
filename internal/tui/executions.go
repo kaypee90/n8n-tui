@@ -2,7 +2,8 @@ package tui
 
 import (
 	"context"
-	"time"
+	"fmt"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
