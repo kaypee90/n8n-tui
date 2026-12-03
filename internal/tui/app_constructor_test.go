@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"strings"
+	"os"
 	"testing"
 	"time"
 
@@ -84,8 +84,7 @@ func TestNewUnknownInstanceDoesNotBuildClient(t *testing.T) {
 		return nil
 	})
 
-	require.Error(t, err)
-	require.True(t, strings.Contains(err.Error(), `instance "missing" is not configured`))
+	require.EqualError(t, err, `instance "missing" is not configured`)
 	require.False(t, factoryCalled, "unknown instance must be rejected before client construction")
 }
 
