@@ -201,7 +201,7 @@ func configType(path string) string {
 // hasLiteralSecret reports whether a value is a secret written directly in
 // the file rather than referenced through an environment variable.
 func hasLiteralSecret(s string) bool {
-	return s != "" && !strings.Contains(s, "$ ")
+	return s != "" && !strings.Contains(s, "$")
 }
 
 func fromEnv() (*Config, error) {
