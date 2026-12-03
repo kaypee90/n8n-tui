@@ -217,7 +217,6 @@ func (e *executionsScreen) handleKey(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
-// rebuild updates the table rows based on e.rows.
 func (e *executionsScreen) rebuild() {
 	rows := make([][]string, len(e.rows))
 	for i, r := range e.rows {
