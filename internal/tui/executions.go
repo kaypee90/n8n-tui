@@ -2,8 +2,7 @@ package tui
 
 import (
 	"context"
-	"fmt"
-	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -179,7 +178,6 @@ func (e *executionsScreen) Update(msg tea.Msg) tea.Cmd {
 	case executionRetriedMsg:
 		if msg.err != nil {
 			if api.IsNotFound(msg.err) {
-				// 404 means execution missing or inaccessible, not unsupported version
 				return statusCmd("Execution not found or inaccessible: "+msg.err.Error(), true)
 			}
 			if api.IsUnsupported(msg.err) {
@@ -227,4 +225,4 @@ func (e *executionsScreen) rebuild() {
 	e.table.SetRows(rows)
 }
 
-// Helper functions omitted for brevity (min, statusStyle, styleMuted, errStatus, statusCmd, etc.)
+// Helper functions omitted for brevity.
