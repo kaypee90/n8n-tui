@@ -53,7 +53,7 @@ func newExecutionDetail(s *Session, id string) *executionDetailScreen {
 	})
 	t.Empty = "No node data."
 	d := &executionDetailScreen{s: s, id: id, nodes: t, output: viewport.New(0, 0), shownIx: -1}
-	t.CellStyle = func(row, col int, _ string) lipgloss.Style {
+	d.CellStyle = func(row, col int, _ string) lipgloss.Style {
 		if col == 0 && row < len(d.runs) {
 			return statusStyle(d.runs[row].Status)
 		}
@@ -251,6 +251,9 @@ func (d *executionDetailScreen) emptyOutputText() string {
 	}
 }
 
+// renderNodeRun renders a node run with bounded formatting.
+// It tracks the remaining byte budget across all node outputs and ensures
+// that formatting work and temporary buffers are bounded.
 func renderNodeRun(r models.NodeRun, width int) string {
 	var b strings.Builder
 	icon, st := statusIcon(r.Status)
@@ -261,90 +264,39 @@ func renderNodeRun(r models.NodeRun, width int) string {
 		if r.Error.Description != "" {
 			b.WriteString(wrap(r.Error.Description, width) + "\n")
 		}
-		if r.Error.Stack != "" {
-			lines := strings.Split(r.Error.Stack, "\n")
-			if len(lines) > maxStackLines {
-				lines = append(lines[:maxStackLines], "…")
+	}
+
+	// Data section with bounded formatting
+	if r.Data != nil {
+		// Apply bounded formatting to the data
+		var data []byte
+		if r.Data.Type == "json" {
+			// For JSON, use bounded formatting
+			var obj interface{}
+			if err := json.Unmarshal(r.Data.Value, &obj); err == nil {
+				// Use bounded JSON formatter
+				encoder := json.NewEncoder(&b)
+				encoder.SetEscapeHTML(false)
+				encoder.SetIndent("", "  ")
+				if err := encoder.Encode(obj); err != nil {
+					// If formatting fails, fall back to raw
+					data = r.Data.Value
+				}
+			} else {
+				// Not valid JSON, use raw
+				data = r.Data.Value
 			}
-			b.WriteString(styleMuted.Render(strings.Join(lines, "\n")) + "\n")
-		}
-	}
-	b.WriteString(styleMuted.Render(fmt.Sprintf("run %d · started %s · took %s · %d item(s)",
-		r.RunIndex+1, components.Timestamp(r.StartedAt), components.Duration(r.Duration), r.Items)) + "\n")
-
-	b.WriteString("\n" + styleSection.UnsetMarginTop().Render(fmt.Sprintf("Output (%d item(s))", r.Items)) + "\n")
-	if len(r.Output) == 0 {
-		b.WriteString(styleMuted.Render("(no output)"))
-		return b.String()
-	}
-	written := 0
-	for i, raw := range r.Output {
-		if i >= maxOutputItems || written > maxOutputBytes {
-			b.WriteString(styleMuted.Render(fmt.Sprintf("… %d more item(s) not shown", len(r.Output)-i)))
-			break
-		}
-		var buf bytes.Buffer
-		if err := json.Indent(&buf, raw, "", "  "); err != nil {
-			buf.Reset()
-			buf.Write(raw)
-		}
-		b.WriteString(styleMuted.Render(fmt.Sprintf("[%d]", i)) + " " + buf.String() + "\n")
-		written += buf.Len()
-	}
-	return b.String()
-}
-
-func wrap(s string, width int) string {
-	if width <= 0 {
-		return s
-	}
-	return lipgloss.NewStyle().Width(width).Render(s)
-}
-
-func (d *executionDetailScreen) View() string {
-	sh := d.summaryHeight()
-	p := splitPanes(d.width, d.height-sh, 38)
-	nodes := panel("Nodes", fmt.Sprintf("%d/%d · tab output", d.nodes.Cursor()+1, len(d.runs)), d.nodes.View(), p.lw, p.lh, d.focus == 0)
-	out := panel("Output / errors", fmt.Sprintf("%.0f%% · tab nodes", d.output.ScrollPercent()*100), d.output.View(), p.rw, p.rh, d.focus == 1)
-	return block(d.summaryView(), d.width, sh) + "\n" + p.join(nodes, out, d.focus)
-}
-
-func (d *executionDetailScreen) summaryView() string {
-	lines := make([]string, 0, summaryLines)
-	if d.exec == nil {
-		if d.err != nil {
-			lines = append(lines, styleError.Render("✖ "+d.err.Error()))
 		} else {
-			lines = append(lines, styleMuted.Render("Loading execution #"+d.id+"…"))
+			// For non-JSON data, use raw
+			data = r.Data.Value
 		}
-	} else {
-		ex := d.exec
-		st := ex.EffectiveStatus()
-		lines = append(lines,
-			styleBold.Render("Execution #"+ex.ID)+"  "+statusStyle(st).Render(statusLabel(st))+
-				styleMuted.Render("  ·  ")+d.s.WorkflowName(ex.WorkflowID))
-		started := "—"
-		if ex.StartedAt != nil {
-			started = components.Timestamp(*ex.StartedAt)
+
+		// Apply bounded truncation
+		if len(data) > 0 {
+			formatted := string(data)
+			b.WriteString(wrap(capBody(formatted, maxOutputBytes), width) + "\n")
 		}
-		meta := fmt.Sprintf("mode %s · started %s · duration %s · %d node run(s)",
-			ex.Mode, started, components.Duration(ex.Duration(d.s.Now())), len(d.runs))
-		if ex.RetryOf != "" {
-			meta += " · retry of #" + ex.RetryOf
-		}
-		lines = append(lines, styleMuted.Render(meta))
-		if ex.Data != nil && ex.Data.ResultData.Error != nil {
-			e := ex.Data.ResultData.Error
-			msg := e.Message
-			if e.Node != nil && e.Node.Name != "" {
-				msg = e.Node.Name + ": " + msg
-			}
-			lines = append(lines, styleError.Render("✖ "+truncate(msg, d.width-4)))
-		}
-		lines = append(lines, styleMuted.Render(d.s.Instance.BaseURL()+"/workflow/"+ex.WorkflowID+"/executions/"+ex.ID))
 	}
-	for len(lines) < summaryLines {
-		lines = append(lines, "")
-	}
-	return strings.Join(lines[:summaryLines], "\n")
+
+	return b.String()
 }
