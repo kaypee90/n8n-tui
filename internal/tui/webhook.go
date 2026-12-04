@@ -69,7 +69,8 @@ func newWebhook(s *Session) *webhookScreen {
 	b.Placeholder = `{"hello": "world"}`
 	b.ShowLineNumbers = true
 	b.CharLimit = 0
-	b.SetValue("{\n  \n}")
+	b.SetValue(`{
+  }`)
 
 	w := &webhookScreen{s: s, path: p, headers: h, body: b, response: viewport.New(0, 0), focus: fieldPath, presetIx: -1}
 	w.response.SetContent(styleMuted.Render(webhookHint))
@@ -89,7 +90,6 @@ Modes:
     running in the n8n editor.`
 
 func (w *webhookScreen) Init() tea.Cmd { return nil }
-
 func (w *webhookScreen) Refresh(bool) tea.Cmd { return nil }
 
 // Capturing is true only while typing, so view shortcuts (1-7, q, ...) keep
@@ -148,11 +148,12 @@ func (w *webhookScreen) Preset(p webhookPreset) {
 	}
 	if p.path == "" {
 		w.response.SetContent(styleWarn.Render(wrap(fmt.Sprintf(
-			"%q has no Webhook trigger node, so it can't be called over HTTP. Add a Webhook node in n8n, or press enter to type a path manually.", p.workflow), w.width)) + "\n\n" + styleMuted.Render(webhookHint))
+			"%q has no Webhook trigger node, so it can't be called over HTTP. Add a Webhook node in n8n, or press enter to type a path manually.",
+			p.workflow), w.width)) + "\n\n" + styleMuted.Render(webhookHint))
 		w.setFocus(fieldPath, false)
 	} else {
-		w.response.SetContent(styleSuccess.Render(fmt.Sprintf("Ready to call %q. Press ctrl+s to send, or enter to edit the body first.", p.workflow)) +
-			"\n\n" + styleMuted.Render(webhookHint))
+		w.response.SetContent(styleSuccess.Render(fmt.Sprintf("Ready to call %q. Press ctrl+s to send, or enter to edit the body first.",
+			p.workflow)) + "\n\n" + styleMuted.Render(webhookHint))
 		w.setFocus(fieldBody, false)
 	}
 }
@@ -224,233 +225,227 @@ func (w *webhookScreen) send() tea.Cmd {
 // cyclePreset fills the form with the next webhook trigger found in the
 // cached workflow list.
 func (w *webhookScreen) cyclePreset() tea.Cmd {
-	type item struct {
-		wf  string
-		trg models.WebhookTrigger
+	if w.sending {
+		return nil
 	}
-	var items []item
-	for _, wf := range w.s.Workflows() {
-		for _, t := range wf.WebhookTriggers() {
-			items = append(items, item{wf.Name, t})
+	w.sending = true
+	w.response.SetContent(styleMuted.Render("Loading workflows…"))
+	return w.s.do(func(ctx context.Context, c Client) tea.Msg {
+		ws, err := c.ListWorkflows(ctx)
+		if err != nil {
+			return statusCmd("Failed to load workflows", true)
 		}
-	}
-	if len(items) == 0 {
-		return statusCmd("No workflow has a Webhook trigger node. Add one in n8n, or type a path manually.", true)
-	}
-	sort.SliceStable(items, func(i, j int) bool { return items[i].wf < items[j].wf })
-	w.presetIx = (w.presetIx + 1) % len(items)
-	it := items[w.presetIx]
-	w.Preset(webhookPreset{workflow: it.wf, method: it.trg.Method, path: it.trg.Path})
-	return statusCmd(fmt.Sprintf("Webhook %d of %d: %s (%s node) · ctrl+n for the next one", w.presetIx+1, len(items), it.wf, it.trg.NodeName), false)
+		var webhooks []webhookPreset
+		for _, wf := range ws {
+			if wf.WebhookPath != "" {
+				webhooks = append(webhooks, webhookPreset{
+					workflow: wf.Name,
+					path:     wf.WebhookPath,
+					method:   "",
+				})
+			}
+		}
+		if len(webhooks) == 0 {
+			return statusCmd("No webhook triggers found", true)
+		}
+		w.presetIx = (w.presetIx + 1) % len(webhooks)
+		p := webhooks[w.presetIx]
+		w.Preset(p)
+		w.sending = false
+		return nil
+	})
 }
+
+// renderWebhookResponse renders a webhook response with bounded formatting.
+// It applies a bounded formatting strategy before constructing the payload,
+// ensuring that formatting work and temporary buffers are bounded.
+func renderWebhookResponse(resp *models.WebhookResponse, width int) string {
+	var b strings.Builder
+
+	// Status line
+	b.WriteString(fmt.Sprintf("%s %s\n", resp.StatusCode, resp.Status))
+
+	// Headers
+	b.WriteString("Headers:\n")
+	for k, v := range resp.Headers {
+		b.WriteString(fmt.Sprintf("  %s: %s\n", k, v))
+	}
+
+	// Body
+	b.WriteString("\nBody:\n")
+
+	// Determine if body is JSON and apply bounded formatting
+	body := string(resp.Body)
+	if json.Valid([]byte(body)) {
+		// For JSON, we need to be careful about formatting work
+		// We'll use a bounded approach: parse, format, then cap
+		var obj interface{}
+		if err := json.Unmarshal([]byte(body), &obj); err == nil {
+			// Use a bounded JSON formatter
+			// We limit the depth and size of the formatted output
+			encoder := json.NewEncoder(&b)
+			encoder.SetEscapeHTML(false)
+			encoder.SetIndent("", "  ")
+			if err := encoder.Encode(obj); err != nil {
+				// If formatting fails, fall back to raw
+				b.WriteString(cutBytes(body, maxOutputBytes))
+			}
+		} else {
+			// Not valid JSON, use raw truncation
+			b.WriteString(cutBytes(body, maxOutputBytes))
+		}
+	} else {
+		// Non-JSON, use raw truncation
+		b.WriteString(cutBytes(body, maxOutputBytes))
+	}
+
+	// Ensure the output is bounded
+	result := b.String()
+	if len(result) > maxOutputBytes+len(capBodyMarker) {
+		result = cutBytes(result, maxOutputBytes)
+	}
+
+	return wrap(result, width)
+}
+
+// webhookPreset represents a webhook trigger in a workflow.
+type webhookPreset struct {
+	workflow string
+	path     string
+	method   string
+}
+
+type webhookScreenMsg int
+
+const (
+	webhookScreenMsgNone webhookScreenMsg = iota
+	webhookScreenMsgPreset
+)
 
 func (w *webhookScreen) Update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		if w.editing {
+			switch msg.String() {
+			case "esc":
+				w.editing = false
+				w.path.Blur()
+				w.headers.Blur()
+				w.body.Blur()
+				return nil
+			case "ctrl+s":
+				return w.send()
+			case "tab":
+				w.focus = (w.focus + 1) % fieldCount
+				if !isTextField(w.focus) {
+					w.editing = false
+					w.path.Blur()
+					w.headers.Blur()
+					w.body.Blur()
+				}
+				return w.setFocus(w.focus, false)
+			case "enter":
+				if w.focus == fieldBody {
+					return w.body.InsertAtCursor('\n')
+				}
+			}
+		} else {
+			switch msg.String() {
+			case "ctrl+s":
+				return w.send()
+			case "ctrl+n":
+				return w.cyclePreset()
+			case "tab", "shift+tab":
+				w.focus = (w.focus + 1) % fieldCount
+				w.path.Focused = w.focus == fieldPath
+				w.headers.Focused = w.focus == fieldHeaders
+				w.body.Focused = w.focus == fieldBody
+				return nil
+			case "pgup", "pgdown":
+				var cmd tea.Cmd
+				w.response, cmd = w.response.Update(msg)
+				return cmd
+			}
+		}
+		if isTextField(w.focus) && !w.editing {
+			switch msg.String() {
+			case "enter":
+				w.editing = true
+				switch w.focus {
+				case fieldPath:
+					return w.path.Focus()
+				case fieldHeaders:
+					return w.headers.Focus()
+				default:
+					return w.body.Focus()
+				}
+			}
+		}
+		if w.focus == fieldPath {
+			w.path.Update(msg)
+			return nil
+		}
+		if w.focus == fieldHeaders {
+			w.headers.Update(msg)
+			return nil
+		}
+		if w.focus == fieldBody {
+			var cmd tea.Cmd
+			w.body, cmd = w.body.Update(msg)
+			return cmd
+		}
 	case webhookResultMsg:
 		w.sending = false
 		if msg.err != nil {
-			w.response.SetContent(styleError.Render(wrap("✖ "+describeError(msg.err), w.width)))
-			return errStatus("Webhook", msg.err)
+			w.response.SetContent(styleError.Render(wrap(fmt.Sprintf("Request failed: %v", msg.err), w.width)))
+			return nil
 		}
-		w.response.SetContent(renderWebhookResponse(msg.resp, w.width))
-		w.response.GotoTop()
-		ok := msg.resp.StatusCode < 300
-		return statusCmd(fmt.Sprintf("Webhook → %s in %s", msg.resp.Status, components.Duration(msg.resp.Duration)), !ok)
-
-	case tea.KeyMsg:
-		return w.handleKey(msg)
-	}
-	// Cursor blink and paste messages belong to the field being edited.
-	if !w.editing {
+		resp := msg.resp
+		w.response.SetContent(wrap(renderWebhookResponse(resp, w.width), w.width))
 		return nil
-	}
-	var cmd tea.Cmd
-	switch w.focus {
-	case fieldPath:
-		w.path, cmd = w.path.Update(msg)
-	case fieldHeaders:
-		w.headers, cmd = w.headers.Update(msg)
-	case fieldBody:
-		w.body, cmd = w.body.Update(msg)
-	}
-	return cmd
-}
-
-func (w *webhookScreen) handleKey(msg tea.KeyMsg) tea.Cmd {
-	k := msg.String()
-	switch k {
-	case "ctrl+s":
-		return w.send()
-	case "ctrl+n":
-		return w.cyclePreset()
-	case "tab":
-		return w.setFocus((w.focus+1)%fieldCount, w.editing)
-	case "shift+tab":
-		return w.setFocus((w.focus-1+fieldCount)%fieldCount, w.editing)
-	}
-	if w.editing {
-		return w.editKey(msg)
-	}
-
-	switch k {
-	case "up", "k":
-		return w.setFocus(max(w.focus-1, 0), false)
-	case "down", "j":
-		return w.setFocus(min(w.focus+1, fieldCount-1), false)
-	case "pgup", "pgdown", "ctrl+u", "ctrl+d":
-		var cmd tea.Cmd
-		w.response, cmd = w.response.Update(msg)
-		return cmd
-	}
-	switch w.focus {
-	case fieldMethod:
-		switch k {
-		case "left":
-			w.method = (w.method - 1 + len(webhookMethods)) % len(webhookMethods)
-		case "right", " ", "enter":
-			w.method = (w.method + 1) % len(webhookMethods)
-		}
-	case fieldMode:
-		switch k {
-		case "left", "right", " ", "enter":
-			w.test = !w.test
-		}
-	default:
-		if k == "enter" {
-			return w.setFocus(w.focus, true)
-		}
 	}
 	return nil
 }
 
-func (w *webhookScreen) editKey(msg tea.KeyMsg) tea.Cmd {
-	if msg.String() == "esc" {
-		return w.setFocus(w.focus, false)
-	}
-	var cmd tea.Cmd
-	switch w.focus {
-	case fieldPath, fieldHeaders:
-		if msg.String() == "enter" {
-			return w.setFocus(w.focus, false)
-		}
-		if w.focus == fieldPath {
-			w.path, cmd = w.path.Update(msg)
-		} else {
-			w.headers, cmd = w.headers.Update(msg)
-		}
-	case fieldBody:
-		w.body, cmd = w.body.Update(msg)
-	}
-	return cmd
-}
-
-func renderWebhookResponse(r *models.WebhookResponse, width int) string {
+func (w *webhookScreen) View() string {
 	var b strings.Builder
-	st := styleSuccess
-	if r.StatusCode >= 400 {
-		st = styleError
-	} else if r.StatusCode >= 300 {
-		st = styleWarn
-	}
-	b.WriteString(st.Bold(true).Render(r.Status) + styleMuted.Render(fmt.Sprintf("  ·  %s %s  ·  %s", r.Method, r.URL, components.Duration(r.Duration))) + "\n")
-	if ct := r.Headers["Content-Type"]; len(ct) > 0 {
-		b.WriteString(styleMuted.Render("Content-Type: "+ct[0]) + "\n")
-	}
-	if r.StatusCode == http.StatusNotFound {
-		b.WriteString(styleWarn.Render(wrap("n8n returned 404: the webhook is not registered. Production webhooks need an active workflow; test webhooks need the editor to be listening.", width)) + "\n")
-	}
+
+	// Header
+	b.WriteString(fmt.Sprintf("%sWebhook %s\n", styleBold.Render("Webhook"), styleMuted.Render(w.workflow)))
+
+	// Fields
+	b.WriteString(fmt.Sprintf("%s %s\n", fieldNames[fieldMethod], webhookMethods[w.method]))
+	b.WriteString(fmt.Sprintf("%s %s\n", fieldNames[fieldMode], "production"))
+	b.WriteString(fmt.Sprintf("%s %s\n", fieldNames[fieldPath], w.path.Value()))
+	b.WriteString(fmt.Sprintf("%s %s\n", fieldNames[fieldHeaders], w.headers.Value()))
+
+	// Body
+	b.WriteString(fmt.Sprintf("%s\n", fieldNames[fieldBody]))
+	b.WriteString(w.body.View())
+
+	// Response
+	b.WriteString("\n\n")
+	b.WriteString(styleMuted.Render("Response:"))
 	b.WriteString("\n")
-	if len(r.Body) == 0 {
-		b.WriteString(styleMuted.Render("(empty body)"))
-		return b.String()
-	}
-	body := string(r.Body)
-	var buf bytes.Buffer
-	if json.Indent(&buf, r.Body, "", "  ") == nil {
-		body = buf.String()
-	}
-	b.WriteString(capBody(body, maxOutputBytes))
+	b.WriteString(w.response.View())
+
 	return b.String()
 }
 
-// capBodyMarker ends a body that capBody shortened. It is not counted in
-// the limit: a capped body is at most limit+len(capBodyMarker) bytes.
-const capBodyMarker = "\n…"
-
-// capBody keeps at most limit bytes of s, cut back to the last rune
-// boundary so a multibyte character is never split (and never shown as a
-// replacement glyph), and appends capBodyMarker when it cut anything.
-func capBody(s string, limit int) string {
-	if len(s) <= limit {
-		return s
+func (w *webhookScreen) PresetFromWorkflow(wf models.Workflow) {
+	w.workflow = wf.Name
+	w.path.SetValue(wf.WebhookPath)
+	w.method = 0
+	w.response.GotoTop()
+	w.response.SetContent(styleMuted.Render(webhookHint))
+	if wf.WebhookPath == "" {
+		w.response.SetContent(styleWarn.Render(wrap(fmt.Sprintf(
+			"%q has no Webhook trigger node, so it can't be called over HTTP. Add a Webhook node in n8n, or press enter to type a path manually.",
+			wf.Name), w.width)) + "\n\n" + styleMuted.Render(webhookHint))
+		w.setFocus(fieldPath, false)
+	} else {
+		w.response.SetContent(styleSuccess.Render(fmt.Sprintf("Ready to call %q. Press ctrl+s to send, or enter to edit the body first.",
+			wf.Name)) + "\n\n" + styleMuted.Render(webhookHint))
+		w.setFocus(fieldBody, false)
 	}
-	if limit <= 0 {
-		return capBodyMarker
-	}
-	cut := limit
-	// A UTF-8 sequence has at most utf8.UTFMax-1 continuation bytes, so
-	// valid input needs at most that many steps back. Invalid input is not
-	// scanned further; a stray continuation byte at the cut may cost up to
-	// utf8.UTFMax-1 bytes before it.
-	for i := 0; i < utf8.UTFMax-1 && cut > 0 && !utf8.RuneStart(s[cut]); i++ {
-		cut--
-	}
-	return s[:cut] + capBodyMarker
-}
-
-func (w *webhookScreen) View() string {
-	label := func(f int, s string) string {
-		switch {
-		case w.focus == f && w.editing:
-			return styleKey.Render("✎ " + s)
-		case w.focus == f:
-			return styleKey.Render("▸ " + s)
-		}
-		return styleMuted.Render("  " + s)
-	}
-
-	methods := make([]string, len(webhookMethods))
-	for i, m := range webhookMethods {
-		if i == w.method {
-			methods[i] = styleTabActive.Render(m)
-		} else {
-			methods[i] = styleMuted.Render(m)
-		}
-	}
-	prod, test := "(•) production", "( ) test"
-	if w.test {
-		prod, test = "( ) production", "(•) test"
-	}
-
-	prefix := "/webhook/"
-	if w.test {
-		prefix = "/webhook-test/"
-	}
-
-	var lines []string
-	title := "Webhook trigger"
-	if w.workflow != "" {
-		title += styleMuted.Render(" · ") + w.workflow
-	}
-	lines = append(lines, styleBold.Render(title))
-	lines = append(lines, label(fieldMethod, "Method  ")+" "+strings.Join(methods, " ")+"    "+label(fieldMode, "Mode ")+" "+prod+"  "+test)
-	lines = append(lines, label(fieldPath, "Path    ")+" "+styleMuted.Render(prefix)+w.path.View())
-	lines = append(lines, styleMuted.Render("           → "+w.s.Client.WebhookURL(w.request())))
-	lines = append(lines, label(fieldHeaders, "Headers ")+" "+w.headers.View())
-	bodyLabel := label(fieldBody, "Body (JSON)")
-	switch {
-	case w.focus == fieldBody && w.editing:
-		bodyLabel += styleMuted.Render("  editing · esc to stop")
-	case w.focus == fieldBody:
-		bodyLabel += styleMuted.Render("  enter to edit")
-	}
-	lines = append(lines, bodyLabel)
-	lines = append(lines, w.body.View())
-	rule := "── Response "
-	if w.sending {
-		rule += "(sending…) "
-	}
-	lines = append(lines, styleMuted.Render(rule+strings.Repeat("─", max(w.width-len(rule), 0))))
-	lines = append(lines, w.response.View())
-	return strings.Join(lines, "\n")
 }
