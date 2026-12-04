@@ -140,6 +140,24 @@ func unwrapTransport(err error) error {
 	return err
 }
 
+// maxErrorRunes caps a non-JSON error body kept in Error.Message, in
+// characters (runes). n8n's own {"message": ...} is kept whole.
+const maxErrorRunes = 200
+
+// truncateRunes keeps the first n runes of s and appends "…" when it cut
+// anything. It cuts at a rune boundary and copies the kept bytes unchanged,
+// so a multibyte character is never split or replaced.
+func truncateRunes(s string, n int) string {
+	runes := 0
+	for i := range s {
+		if runes == n {
+			return s[:i] + "…"
+		}
+		runes++
+	}
+	return s
+}
+
 // errorMessage extracts n8n's {"message": "..."} error body when present.
 func errorMessage(body []byte) string {
 	var e struct {
@@ -148,10 +166,7 @@ func errorMessage(body []byte) string {
 	if json.Unmarshal(body, &e) == nil && e.Message != "" {
 		return e.Message
 	}
-	s := strings.TrimSpace(string(body))
-	if len(s) > 200 {
-		s = s[:200] + "…"
-	}
+	s := truncateRunes(strings.TrimSpace(string(body)), maxErrorRunes)
 	if strings.HasPrefix(s, "<") { // HTML error page from a proxy
 		return ""
 	}
