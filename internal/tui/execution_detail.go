@@ -1,9 +1,7 @@
 package tui
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -277,19 +275,22 @@ func renderNodeRun(r models.NodeRun, width int) string {
 		b.WriteString(styleMuted.Render("(no output)"))
 		return b.String()
 	}
-	written := 0
+	// All items share one payload budget (see payload.go): each item gets
+	// what the previous ones left, and the rest are counted, not shown.
+	remaining := maxOutputBytes
 	for i, raw := range r.Output {
-		if i >= maxOutputItems || written > maxOutputBytes {
+		if i >= maxOutputItems || remaining <= 0 {
 			b.WriteString(styleMuted.Render(fmt.Sprintf("… %d more item(s) not shown", len(r.Output)-i)))
 			break
 		}
-		var buf bytes.Buffer
-		if err := json.Indent(&buf, raw, "", "  "); err != nil {
-			buf.Reset()
-			buf.Write(raw)
+		text, cut := formatPayload(raw, remaining)
+		b.WriteString(styleMuted.Render(fmt.Sprintf("[%d]", i)) + " " + text)
+		remaining -= len(text)
+		if cut {
+			b.WriteString(capBodyMarker)
+			remaining = 0
 		}
-		b.WriteString(styleMuted.Render(fmt.Sprintf("[%d]", i)) + " " + buf.String() + "\n")
-		written += buf.Len()
+		b.WriteString("\n")
 	}
 	return b.String()
 }

@@ -1,14 +1,12 @@
 package tui
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -364,38 +362,12 @@ func renderWebhookResponse(r *models.WebhookResponse, width int) string {
 		b.WriteString(styleMuted.Render("(empty body)"))
 		return b.String()
 	}
-	body := string(r.Body)
-	var buf bytes.Buffer
-	if json.Indent(&buf, r.Body, "", "  ") == nil {
-		body = buf.String()
+	body, cut := formatPayload(r.Body, maxOutputBytes)
+	b.WriteString(body)
+	if cut {
+		b.WriteString(capBodyMarker)
 	}
-	b.WriteString(capBody(body, maxOutputBytes))
 	return b.String()
-}
-
-// capBodyMarker ends a body that capBody shortened. It is not counted in
-// the limit: a capped body is at most limit+len(capBodyMarker) bytes.
-const capBodyMarker = "\n…"
-
-// capBody keeps at most limit bytes of s, cut back to the last rune
-// boundary so a multibyte character is never split (and never shown as a
-// replacement glyph), and appends capBodyMarker when it cut anything.
-func capBody(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	if limit <= 0 {
-		return capBodyMarker
-	}
-	cut := limit
-	// A UTF-8 sequence has at most utf8.UTFMax-1 continuation bytes, so
-	// valid input needs at most that many steps back. Invalid input is not
-	// scanned further; a stray continuation byte at the cut may cost up to
-	// utf8.UTFMax-1 bytes before it.
-	for i := 0; i < utf8.UTFMax-1 && cut > 0 && !utf8.RuneStart(s[cut]); i++ {
-		cut--
-	}
-	return s[:cut] + capBodyMarker
 }
 
 func (w *webhookScreen) View() string {
